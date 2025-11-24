@@ -6,8 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-/// \file
-/// ML-focused scheduling strategy for AMDGPU.
+// \file
+// ML-focused scheduling strategy for AMDGPU.
 //
 //===----------------------------------------------------------------------===//
 
@@ -118,7 +118,7 @@ public:
   }
 };
 
-class AMDGPUMLSchedStrategy final : public GCNSchedStrategy {
+class AMDGPUMLSchedStrategy : public GCNSchedStrategy {
 protected:
   bool tryCandidate(SchedCandidate &Cand, SchedCandidate &TryCand,
                     SchedBoundary *Zone) const override;
@@ -170,5 +170,87 @@ protected:
 public:
   AMDGPUMLPostSchedStrategy(const MachineSchedContext *C);
 };
+
+// Node classification for attention/GEMM kernels
+enum class AttentionNodeClass {
+  TDM,       // tensor_load_to_lds (highest priority)
+  WMMA,      // v_wmma_*
+  DS_LOAD,   // ds_load_*
+  VALU,      // Vector ALU
+  SALU,      // Scalar ALU
+  OTHER      // Everything else
+};
+
+struct AttentionScoreWeights {
+  int NodeClassBase[6];          // Base score per node class
+  int HazardPenalty;             // Penalty for stalls
+  int PredecessorBonusPending;   // Bonus for enabling pending critical ops
+  int AffinityBonus;             // Bonus for sharing successors with last scheduled
+  int TDMReachabilityBonus;      // Base bonus for TDM reachability (recursive predecessor score)
+
+  static AttentionScoreWeights getDefaultWeights();
+};
+
+class GCNAttentionSchedStrategy : public AMDGPUMLSchedStrategy {
+private:
+  bool IsTDMLoop = false;
+  // TODO: Make use of these.
+  unsigned CurrentOccupancy = 1;  // Waves per SIMD (1-8)
+
+  bool PanicMode = false;
+  unsigned CycleTarget = 0;
+  float HeightScaleFactor = 1.0f;
+
+  AttentionScoreWeights Weights;
+
+  SmallVector<SUnit *, 64> ScheduledInstructions;
+  SmallVector<AttentionNodeClass, 64> ScheduledClasses;
+
+  DenseMap<SUnit *, AttentionNodeClass> NodeClassCache;
+
+  SmallPtrSet<SUnit *, 16> TDMInstructions;
+  SmallPtrSet<SUnit *, 32> WMMAInstructions;
+
+  DenseMap<SUnit *, float> TDMReachability;
+
+  std::vector<SUnit *> UnwaitedDSReads;
+
+  DenseMap<SUnit *, int> WaitCntScoreCache;
+
+public:
+  GCNAttentionSchedStrategy(const MachineSchedContext *C);
+
+  void initialize(ScheduleDAGMI *DAG) override;
+
+  SUnit *pickNode(bool &IsTopNode) override;
+
+  void schedNode(SUnit *SU, bool IsTopNode) override;
+
+private:
+  bool detectTDMPattern(ScheduleDAGMI *DAG);
+  unsigned estimateOccupancy(ScheduleDAGMI *DAG, const GCNSubtarget &ST);
+  unsigned estimateTargetCycles(ScheduleDAGMI *DAG);
+
+  bool isValidCandidate(SUnit *SU, SchedBoundary *Zone);
+  bool exceedsRegPressureLimit(SUnit *SU, const RegPressureTracker &RPTracker);
+  bool canMaintainOccupancy(SUnit *SU);
+
+  AttentionNodeClass classifySUnit(SUnit *SU);
+
+  // Scoring components (returns score contribution)
+  int computeScore(SUnit *SU, unsigned CurrCycle);
+  int getNodeClassScore(SUnit *SU);
+  int getHeightScore(SUnit *SU);
+  int getBurstControlScore(SUnit *SU);
+  int getHazardScore(SUnit *SU, unsigned CurrCycle);
+  int getPredecessorScore(SUnit *SU);
+  int getSuccessorAffinityScore(SUnit *SU);
+  int getWaitCntScore(SUnit *SU);
+
+  unsigned getCoExecWindowRemaining() const;
+  int getCoExecScore(SUnit *SU);
+};
+
+std::unique_ptr<ScheduleDAGMutation> createTDMLatencyDAGMutation();
 
 } // End namespace llvm

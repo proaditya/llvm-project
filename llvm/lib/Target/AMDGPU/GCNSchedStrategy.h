@@ -165,7 +165,7 @@ public:
 
 /// The goal of this scheduling strategy is to maximize kernel occupancy (i.e.
 /// maximum number of waves per simd).
-class GCNMaxOccupancySchedStrategy final : public GCNSchedStrategy {
+class GCNMaxOccupancySchedStrategy : public GCNSchedStrategy {
 protected:
 public:
   GCNMaxOccupancySchedStrategy(const MachineSchedContext *C,
